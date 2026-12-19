@@ -4,3 +4,5 @@ __pycache__/
 *.bak
 .idea/
 .vscode/
+
+quest_run*.log

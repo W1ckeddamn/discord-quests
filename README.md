@@ -1,104 +1,49 @@
 # Discord Quest Automation Tool
 
-A lightweight automation and injection utility designed to automate Discord desktop quests, including concurrent game activity spoofing, automated video quest progression, and immediate reward claiming.
+Automates Discord Quests for the **Phoenix** desktop client (Rust/GPUI, `phoenix-2.x`).
+
+The old Electron approach in this repo (`discord_injector.py` + `discord_quest_completer.js`) targeted
+`discord_desktop_core/index.js` and `webpackChunkdiscord_app`. Phoenix has neither: no Electron, no
+webpack, no DevTools console. Those files do not work against Phoenix. `quest_runner.py` replaces them
+by talking to Discord's REST API directly.
 
 ---
 
-## Overview
+## What works: `quest_runner.py`
 
-The repository provides two execution methods:
-1. **Automated Core Injection (`discord_injector.py`)**: Patches Discord's desktop core (`discord_desktop_core`) to automatically run the completion script on Discord launch.
-2. **Manual DevTools Execution (`discord_quest_completer.js`)**: Can be pasted directly into Discord's DevTools console without modifying disk files.
+Standalone Python script. Stdlib only, Python 3.10+, Windows. Does not touch Discord's install files.
 
----
+- **Token**: read from Windows Credential Manager, entry
+  `<account_id>:token.com.discord.libdiscord.storage.discord` that Phoenix itself writes.
+  Falls back to `--token` or the `DISCORD_TOKEN` environment variable.
+- **Enroll**: `POST /quests/{id}/enroll` for every active uncompleted quest.
+- **Play / Stream quests**: `POST /quests/{id}/heartbeat` every ~30s with `stream_key: "call:{id}:1"`.
+  The server credits elapsed seconds per beat (up to 2 minutes), so a 900s quest takes ~15 minutes.
+  All quests run concurrently.
+- **Video quests**: `POST /quests/{id}/video-progress` with a wall-clock `timestamp`, paced ~0.8s
+  between posts across threads so the global route bucket doesn't 429.
+- **Claim**: attempts `POST /quests/{id}/claim-reward` when a task completes. Discord gates this
+  behind hCaptcha on most accounts; a `captcha-required` response is reported and the reward is
+  listed for manual claim in the Discord client (Quests -> Claim Reward).
 
-## Features
+### Usage
 
-- **Multi-Task Support**: Handles `PLAY_ON_DESKTOP`, `WATCH_VIDEO`, `WATCH_VIDEO_ON_MOBILE`, and `STREAM_ON_DESKTOP`.
-- **Auto-Enrollment**: Automatically queries active, uncompleted quests from `QuestsStore` and enrolls the user.
-- **Concurrent Play Emulation**: Intercepts Discord's internal `RunningGameStore` and dispatches `RUNNING_GAMES_CHANGE` events, allowing all desktop play quests to progress simultaneously.
-- **Video Quest Progressing**: Periodically pushes video progress packets directly through Discord's internal API client until completion.
-- **Automatic Reward Claims**: Immediately triggers the reward claiming endpoint (`/quests/{id}/claim-reward`) once a quest objective is met.
-- **State Restoration**: Restores genuine process tracking hooks in `RunningGameStore` once all active quests are completed.
-- **Safe Patching & Rollback**: Backs up original `index.js` files (`index.js.bak`) prior to modification and provides an uninstaller command.
-
----
-
-## Repository Structure
-
-```
-├── discord_injector.py         # Automated core installer and uninstaller
-├── discord_quest_completer.js  # Client-side Discord automation script
-└── README.md                   # Technical documentation
-```
-
----
-
-## Prerequisites
-
-- **Operating System**: Windows 10 / 11
-- **Discord Desktop Client**: Standard installed desktop client (PTB/Canary may require path adjustments)
-- **Python**: 3.8 or higher (for `discord_injector.py`)
-
----
-
-## Usage
-
-### Method 1: Automated Injection (Persistent)
-
-This method patches the Discord desktop bootstrap loader (`discord_desktop_core/index.js`) to execute the quest runner 6 seconds after client startup.
-
-> [!IMPORTANT]
-> **Discord must be completely closed.**
-> The script modifies the Electron main process bootstrap script. A window refresh (`Ctrl + R`) is **not** sufficient, as `index.js` executes only when Discord launches initially from scratch. The installer automatically terminates running `Discord.exe` processes before patching. Ensure Discord is relaunched afterward.
-
-#### 1. Installation
-Run the installer script:
-```bash
-python discord_injector.py
-```
-Or with the Windows Python launcher:
-```bash
-py discord_injector.py
+```powershell
+python quest_runner.py --status    # active quests, progress, completed-but-unclaimed
+python quest_runner.py             # enroll + complete everything active
+python quest_runner.py --quests <quest_id>
+python quest_runner.py --token <token> --account <account_id>
 ```
 
-Launch Discord normally once the installer finishes.
-
-#### 2. Uninstallation / Rollback
-To restore Discord to its pristine, unmodified state:
-```bash
-python discord_injector.py uninstall
-```
-*(Accepts `uninstall`, `remove`, or `-u`)*
-
-Relaunch Discord after rollback.
+Progress is stored server-side. Stop and rerun at any time; enrolled quests resume from their current value.
 
 ---
 
-### Method 2: Manual Console Execution (Non-Persistent)
+## Legacy files (do not use on Phoenix installs)
 
-If you prefer not to modify Discord client files on disk:
-
-1. Open Discord Desktop.
-2. Open Developer Tools using `Ctrl + Shift + I`.
-   > **Note**: If Developer Tools are disabled in your Discord build, enable them via Discord settings or settings.json configuration.
-3. Navigate to the **Console** tab.
-4. Copy the entire contents of [`discord_quest_completer.js`](discord_quest_completer.js).
-5. Paste into the console and press `Enter`.
-6. Monitor the console logs for task enrollment, heartbeat progress, and reward claims.
-
----
-
-## How It Works
-
-1. **Webpack Traversal**: Extracts internal instances of `RunningGameStore`, `QuestsStore`, `FluxDispatcher`, and the authenticated `api` module directly from `webpackChunkdiscord_app`.
-2. **Quest Discovery**: Evaluates all non-expired entries in `QuestsStore.quests` against currently supported task types.
-3. **Application Metadata Resolution**: Resolves process executable names and application IDs via Discord's `/applications/public` endpoint to construct valid process descriptors.
-4. **Dispatcher Emulation**: Overrides `RunningGameStore.getRunningGames` and triggers `RUNNING_GAMES_CHANGE` to emulate active gameplay without launching external binaries.
-5. **Heartbeat Tracking**: Subscribes to `QUESTS_SEND_HEARTBEAT_SUCCESS` events emitted by `FluxDispatcher` to track real-time server-side quest credit.
-
----
-
-## Disclaimer
-
-This software interacts with undocumented internal Discord APIs and client stores. It is intended for educational, research, and reverse engineering purposes only. Use of automated client modifications may violate the Discord Terms of Service. Use at your own discretion.
+- `discord_injector.py` — patches `<LOCALAPPDATA>\Discord\app-*\modules\discord_desktop_core-*\discord_desktop_core\index.js`
+  and restarts `Discord.exe`. On a Phoenix install that directory is the dead Electron tree; the live
+  client runs from `<LOCALAPPDATA>\Discord\phoenix-2.x\Discord.exe` and never loads `index.js`.
+  `python discord_injector.py uninstall` restores the Electron file if needed.
+- `discord_quest_completer.js` — requires `webpackChunkdiscord_app`, `RunningGameStore`, `QuestsStore`,
+  and `FluxDispatcher` in an Electron renderer. None of those exist in Phoenix.
